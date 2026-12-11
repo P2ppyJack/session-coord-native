@@ -11,8 +11,8 @@ else:
 
 _MISSING_POLICY_REASON = (
     "Native turn source is registered in this fresh process; the host does not "
-    "expose tools.delegate_tool_config.get_delegation_execution_policy, so "
-    "delegation wait-for-all cannot be verified."
+    "expose get_delegation_execution_policy, so delegation wait-for-all cannot be "
+    "verified."
 )
 _WATCHDOG_NAME = "session-coord-resume-watchdog"
 _WATCHDOG_SCRIPT = "coord_resume_watchdog.py"

@@ -16,6 +16,34 @@ except ImportError:
 
 from conftest import PLUGIN_ROOT
 
+# Where a native-registrar host keeps get_delegation_execution_policy: its current
+# home, then the module it lived in before Hermes v0.23.6.
+POLICY_MODULES = ("agent.subagents.config", "tools.delegate_tool_config")
+
+
+def _hide_policy_modules(monkeypatch):
+    for name in POLICY_MODULES:
+        monkeypatch.setitem(sys.modules, name, None)
+
+
+def _install_policy_module(monkeypatch, name, getter):
+    """Expose ``getter`` at exactly one of the host's policy locations."""
+    _hide_policy_modules(monkeypatch)
+    module = types.ModuleType(name)
+    module.get_delegation_execution_policy = getter
+    monkeypatch.setitem(sys.modules, name, module)
+
+
+def _native_check_payload(plugin_loader, capsys):
+    plugin = plugin_loader()
+    ctx = FrozenHostContext()
+    plugin.register(ctx)
+    command = ctx.cli_calls[0]
+    parser = argparse.ArgumentParser()
+    command["setup_fn"](parser)
+    assert command["handler_fn"](parser.parse_args(["native-check", "--json"])) == 0
+    return json.loads(capsys.readouterr().out)
+
 
 class LiveHandle:
     active = True
@@ -84,7 +112,7 @@ def test_native_check_separates_native_support_from_optional_wait_policy(
     plugin_loader, capsys, monkeypatch
 ):
     # A missing cache entry can still import a real compatible host module.
-    monkeypatch.setitem(__import__("sys").modules, "tools.delegate_tool_config", None)
+    _hide_policy_modules(monkeypatch)
     plugin = plugin_loader()
     ctx = FrozenHostContext()
     plugin.register(ctx)
@@ -104,8 +132,8 @@ def test_native_check_separates_native_support_from_optional_wait_policy(
         "activation": "fresh_process_only",
         "reason": (
             "Native turn source is registered in this fresh process; the host does not "
-            "expose tools.delegate_tool_config.get_delegation_execution_policy, so "
-            "delegation wait-for-all cannot be verified."
+            "expose get_delegation_execution_policy, so delegation wait-for-all cannot be "
+            "verified."
         ),
     }
 
@@ -128,15 +156,14 @@ def test_native_check_separates_native_support_from_optional_wait_policy(
 def test_native_check_reads_public_effective_delegation_policy(
     plugin_loader, capsys, monkeypatch, wait_for_all, expected_reason
 ):
-    tools_package = types.ModuleType("tools")
-    tools_package.__path__ = []
-    policy_module = types.ModuleType("tools.delegate_tool_config")
-    policy_module.get_delegation_execution_policy = lambda: {
-        "wait_for_all": wait_for_all,
-        "model_tasks": "joined" if wait_for_all else "asynchronous",
-    }
-    monkeypatch.setitem(sys.modules, "tools", tools_package)
-    monkeypatch.setitem(sys.modules, "tools.delegate_tool_config", policy_module)
+    _install_policy_module(
+        monkeypatch,
+        "tools.delegate_tool_config",
+        lambda: {
+            "wait_for_all": wait_for_all,
+            "model_tasks": "joined" if wait_for_all else "asynchronous",
+        },
+    )
 
     plugin = plugin_loader()
     ctx = FrozenHostContext()
@@ -151,6 +178,32 @@ def test_native_check_reads_public_effective_delegation_policy(
     assert payload["wait_for_all_supported"] is True
     assert payload["wait_for_all"] is wait_for_all
     assert payload["reason"] == expected_reason
+
+
+@pytest.mark.parametrize("module_name", POLICY_MODULES)
+def test_native_check_finds_the_policy_helper_in_either_host_module(
+    plugin_loader, capsys, monkeypatch, module_name
+):
+    _install_policy_module(monkeypatch, module_name, lambda: {"wait_for_all": True})
+
+    payload = _native_check_payload(plugin_loader, capsys)
+
+    assert payload["wait_for_all_supported"] is True
+    assert payload["wait_for_all"] is True
+
+
+def test_native_check_prefers_the_current_policy_module(plugin_loader, capsys, monkeypatch):
+    _install_policy_module(
+        monkeypatch, "tools.delegate_tool_config", lambda: {"wait_for_all": False}
+    )
+    current = types.ModuleType("agent.subagents.config")
+    current.get_delegation_execution_policy = lambda: {"wait_for_all": True}
+    monkeypatch.setitem(sys.modules, "agent.subagents.config", current)
+
+    payload = _native_check_payload(plugin_loader, capsys)
+
+    assert payload["wait_for_all_supported"] is True
+    assert payload["wait_for_all"] is True
 
 
 def test_manifest_names_standalone_plugin_and_declares_public_settings():
@@ -275,12 +328,9 @@ def test_register_degrades_gracefully_without_native_host_module(
 def test_native_check_reports_invalid_public_policy_response(
     plugin_loader, capsys, monkeypatch
 ):
-    tools_package = types.ModuleType("tools")
-    tools_package.__path__ = []
-    policy_module = types.ModuleType("tools.delegate_tool_config")
-    policy_module.get_delegation_execution_policy = lambda: {"wait_for_all": "true"}
-    monkeypatch.setitem(sys.modules, "tools", tools_package)
-    monkeypatch.setitem(sys.modules, "tools.delegate_tool_config", policy_module)
+    _install_policy_module(
+        monkeypatch, "tools.delegate_tool_config", lambda: {"wait_for_all": "true"}
+    )
     plugin = plugin_loader()
     ctx = FrozenHostContext()
     plugin.register(ctx)

@@ -11,7 +11,11 @@ from __future__ import annotations
 import importlib
 
 _NATIVE_HOST_MODULE = ".".join(("hermes_cli", "native_turn_sources"))
-_POLICY_MODULE = ".".join(("tools", "delegate_tool_config"))
+# The helper's current home first, then the module it lived in before Hermes v0.23.6.
+_POLICY_MODULES = (
+    ".".join(("agent", "subagents", "config")),
+    ".".join(("tools", "delegate_tool_config")),
+)
 
 
 def native_lease_type():
@@ -24,7 +28,9 @@ def native_lease_type():
 
 def delegation_policy_getter():
     """The host's effective joined-delegation policy helper, or ``None`` when absent."""
-    try:
-        return importlib.import_module(_POLICY_MODULE).get_delegation_execution_policy
-    except (ImportError, AttributeError):
-        return None
+    for name in _POLICY_MODULES:
+        try:
+            return importlib.import_module(name).get_delegation_execution_policy
+        except (ImportError, AttributeError):
+            continue
+    return None
