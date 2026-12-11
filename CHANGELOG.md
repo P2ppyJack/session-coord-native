@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+### Fixed
+
+- `watchdog-setup` loads Hermes' built-in tools before it asks the scheduler for the
+  job list. A `hermes session-coord` process starts without them, so every inspection
+  ended in `inspection_failed` (the host answered `Unknown tool: cronjob_manage`) and
+  the watchdog could be neither checked nor created from the CLI.
+- `native-check` finds the joined-delegation policy helper in `agent.subagents.config`,
+  where Hermes v0.23.6 moved it, and falls back to `tools.delegate_tool_config` on
+  earlier hosts.
+
+### Changed
+
+- An `inspection_failed` reason names the profile whose scheduler list failed and what
+  the host answered.
+- CI also validates and tests against stock Hermes v1.0.2.
+
 ## [0.4.0] - 2026-11-25
 
 ### Added
