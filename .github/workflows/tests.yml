@@ -23,6 +23,7 @@ jobs:
         hermes:
           - { tag: v0.23.3, sha: caafe5389ae585ef77387a962aee05b1bcf17029 }
           - { tag: v0.23.4, sha: 8fc0374447313e276f6b9a2764bfc750190c966a }
+          - { tag: v1.0.2, sha: 750c82d8c6ea29fe0d431cd71d4baef86692eb64 }
     name: validate (Hermes ${{ matrix.hermes.tag }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -74,6 +75,7 @@ jobs:
         hermes:
           - { tag: v0.23.3, sha: caafe5389ae585ef77387a962aee05b1bcf17029 }
           - { tag: v0.23.4, sha: 8fc0374447313e276f6b9a2764bfc750190c966a }
+          - { tag: v1.0.2, sha: 750c82d8c6ea29fe0d431cd71d4baef86692eb64 }
     name: test (${{ matrix.os }}, Hermes ${{ matrix.hermes.tag }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
