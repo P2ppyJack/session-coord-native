@@ -3,8 +3,28 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
+import types
+
+import pytest
 
 from test_registration import FrozenHostContext
+
+
+def _registry_module(discover):
+    module = types.ModuleType("tools.registry")
+    module.discover_builtin_tools = discover
+    return module
+
+
+@pytest.fixture(autouse=True)
+def tool_discovery(monkeypatch):
+    """Stand in for the host's ``tools.registry`` so no test loads real built-in tools."""
+    calls = []
+    monkeypatch.setitem(
+        sys.modules, "tools.registry", _registry_module(lambda: calls.append("discover"))
+    )
+    return calls
 
 
 class DispatchContext(FrozenHostContext):
@@ -87,6 +107,93 @@ def test_watchdog_check_is_read_only_and_includes_disabled_jobs(
             "Run watchdog-setup without --check under the default profile to create it explicitly."
         ),
     }
+
+
+def test_watchdog_loads_builtin_tools_before_the_first_dispatch(
+    plugin_loader, capsys, tool_discovery
+):
+    discovered_at_dispatch = []
+
+    class OrderedContext(DispatchContext):
+        def dispatch_tool(self, name, args, **kwargs):
+            discovered_at_dispatch.append(list(tool_discovery))
+            return super().dispatch_tool(name, args, **kwargs)
+
+    ctx = OrderedContext([json.dumps({"success": True, "count": 0, "jobs": []})])
+    handler, parser = _command(plugin_loader, ctx)
+    assert tool_discovery == []  # registration alone loads no tools
+
+    result = handler(parser.parse_args(["watchdog-setup", "--json", "--check"]))
+
+    assert result == 1
+    assert discovered_at_dispatch == [["discover"]]
+    assert json.loads(capsys.readouterr().out)["status"] == "missing"
+
+
+def test_native_check_loads_no_builtin_tools(plugin_loader, capsys, tool_discovery):
+    ctx = DispatchContext([])
+    handler, parser = _command(plugin_loader, ctx)
+
+    handler(parser.parse_args(["native-check", "--json"]))
+
+    capsys.readouterr()
+    assert tool_discovery == []
+    assert ctx.dispatches == []
+
+
+def _raising_discovery():
+    raise RuntimeError("a built-in tool module failed to import")
+
+
+@pytest.mark.parametrize(
+    "registry",
+    [None, _registry_module(_raising_discovery), types.ModuleType("tools.registry")],
+    ids=["no-registry-module", "discovery-raises", "no-discovery-function"],
+)
+def test_watchdog_still_inspects_when_tool_discovery_is_unavailable(
+    plugin_loader, capsys, monkeypatch, registry
+):
+    monkeypatch.setitem(sys.modules, "tools.registry", registry)
+    ctx = DispatchContext([json.dumps({"success": True, "count": 0, "jobs": []})])
+    handler, parser = _command(plugin_loader, ctx)
+
+    result = handler(parser.parse_args(["watchdog-setup", "--json", "--check"]))
+
+    assert result == 1
+    assert ctx.dispatches == [
+        ("cronjob_manage", {"action": "list", "include_disabled": True})
+    ]
+    assert json.loads(capsys.readouterr().out)["status"] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("reply", "detail"),
+    [
+        (
+            json.dumps({"error": "Unknown tool: cronjob_manage"}),
+            "default: Unknown tool: cronjob_manage",
+        ),
+        (json.dumps({"success": False}), "default: unexpected response"),
+        ("not json", "default: JSONDecodeError"),
+    ],
+    ids=["host-error", "no-error-text", "unparseable"],
+)
+def test_watchdog_inspection_failure_names_what_the_host_answered(
+    plugin_loader, capsys, reply, detail
+):
+    ctx = DispatchContext([reply])
+    handler, parser = _command(plugin_loader, ctx)
+
+    result = handler(parser.parse_args(["watchdog-setup", "--json", "--check"]))
+
+    assert result == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "inspection_failed"
+    assert payload["scheduled"] is False
+    assert payload["reason"] == (
+        f"cronjob_manage did not return a successful structured list ({detail}); "
+        "no scheduler mutation was attempted."
+    )
 
 
 def test_watchdog_refuses_duplicates_even_when_one_is_disabled(plugin_loader, capsys):

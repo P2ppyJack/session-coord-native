@@ -22,6 +22,24 @@ def _mapping(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _ensure_builtin_tools() -> None:
+    """Make Hermes' built-in tools dispatchable from a CLI process.
+
+    ``hermes session-coord ...`` runs without an agent, so nothing has registered the
+    built-in tools yet and ``ctx.dispatch_tool("cronjob_manage", ...)`` answers
+    "Unknown tool". ``tools.registry`` is a published plugin import and the call is
+    idempotent. A host without it keeps its own behaviour.
+    """
+    try:
+        from tools.registry import discover_builtin_tools
+    except ImportError:
+        return
+    try:
+        discover_builtin_tools()
+    except Exception:  # one broken tool module must not hide the scheduler's own answer
+        return
+
+
 def _watchdog_drift(job):
     expected = {
         "name": _WATCHDOG_NAME,
@@ -207,19 +225,26 @@ class SessionCoordCommand:
             print(json.dumps(payload, sort_keys=True) if args.json else payload["reason"])
             return exit_code
 
+        inspection_errors = []
+
         def inspect_jobs():
             combined = []
             for profile_name, home in profile_scopes:
                 try:
                     raw = dispatch({"action": "list", "include_disabled": True}, home=home)
                     value = raw if isinstance(raw, dict) else json.loads(raw)
-                except Exception:
+                except Exception as exc:
+                    inspection_errors.append(f"{profile_name}: {type(exc).__name__}")
                     return None
                 if (
                     not isinstance(value, dict)
                     or value.get("success") is not True
                     or not isinstance(value.get("jobs"), list)
                 ):
+                    detail = value.get("error") if isinstance(value, dict) else None
+                    if not isinstance(detail, str) or not detail.strip():
+                        detail = "unexpected response"
+                    inspection_errors.append(f"{profile_name}: {detail.strip()[:160]}")
                     return None
                 for job in value["jobs"]:
                     if isinstance(job, dict):
@@ -296,13 +321,15 @@ class SessionCoordCommand:
                 1,
             )
 
+        _ensure_builtin_tools()
         jobs = inspect_jobs()
         if jobs is None:
+            detail = f" ({inspection_errors[-1]})" if inspection_errors else ""
             return emit(
                 base_payload(
                     status="inspection_failed",
                     reason=(
-                        "cronjob_manage did not return a successful structured list; "
+                        f"cronjob_manage did not return a successful structured list{detail}; "
                         "no scheduler mutation was attempted."
                     ),
                 ),
